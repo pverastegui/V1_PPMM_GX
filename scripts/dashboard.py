@@ -70,6 +70,14 @@ def num(v, default=0.0) -> float:
         return default
 
 
+def kw_efectivo(fila: dict) -> float:
+    """Potencia del conector para SUMAR: su parte de la potencia del cargador
+    (potencia_efectiva_kw, ver sondear.potencia_del_cargador). Si el catalogo es
+    anterior a esa columna, cae a la potencia nominal del conector."""
+    v = fila.get("potencia_efectiva_kw")
+    return num(v) if v not in (None, "") else num(fila.get("max_electric_power"))
+
+
 # ------------------------------------------------------------------ metricas
 
 def parque_instalado(catalogo: list[dict]) -> list[dict]:
@@ -81,7 +89,7 @@ def parque_instalado(catalogo: list[dict]) -> list[dict]:
         op = fila.get("operador_agrupado") or fila.get("operator_name") or "Sin informar"
         d = por_op[op]
         d["conectores"] += 1
-        d["kw"] += num(fila.get("max_electric_power"))
+        d["kw"] += kw_efectivo(fila)   # potencia por cargador, no la suma nominal
         d["locations"].add(fila.get("location_id"))
 
     filas = [{"op": op, "conectores": d["conectores"], "kw": d["kw"],

@@ -177,6 +177,25 @@ que soporta, y los valores EN VIVO de este sondeo (voltaje, amperaje, potencia
 actual y % de bateria -- la senal mas directa de que hay un auto cargando
 ahi mismo). Y por cargador (evse): si permite_carga_simultanea (sus conectores
 se pueden usar al mismo tiempo o no).
+
+--- NOTA SOBRE LA POTENCIA POR CARGADOR ---
+La SEC informa la potencia de CADA conector, pero un cargador con dos conectores
+de 180 kW no entrega 360 kW: si los dos cargan a la vez se reparten la potencia
+del cargador (ej. 191 kW -> ~95 kW cada uno). Sumar conector por conector
+sobreestima la potencia instalada (en dic-2026, ~45% de mas). Por eso el
+catalogo trae, ademas de max_electric_power (potencia nominal del conector):
+  potencia_cargador_declarada_kw  lo que declara el cargador (evse) en la SEC
+  potencia_cargador_kw            la potencia del cargador que se usa (regla abajo)
+  potencia_efectiva_kw            la parte de esa potencia que le toca al conector
+  potencia_cargador_inconsistente 1 si el cargador declara menos que su propio
+                                  conector mas potente (probable error de registro)
+Regla (la misma del visor, ver potencia_del_cargador):
+  1) potencia del cargador = la menor entre la declarada y la suma de sus
+     conectores (si NO permite carga simultanea, solo su conector mas potente);
+     si declara menos que su conector mas potente, se toma al menos ese conector.
+  2) se reparte entre sus conectores en proporcion a la potencia nominal de cada uno.
+Sumar potencia_efectiva_kw de todos los conectores de un cargador da exactamente
+potencia_cargador_kw, asi que se puede sumar por operador, por AC/DC, etc.
 """
 
 from __future__ import annotations
@@ -266,6 +285,10 @@ COLUMNAS_CATALOGO = [
     "permite_carga_simultanea", "formato", "voltaje_maximo", "amperaje_maximo",
     "voltaje_actual", "amperaje_actual", "potencia_actual_kw", "porcentaje_bateria",
     "integrado",
+    # Nuevo: potencia por cargador (ver la nota del docstring). Van al FINAL para no
+    # correr de lugar ninguna columna que ya exista.
+    "potencia_cargador_declarada_kw", "potencia_cargador_kw", "potencia_efectiva_kw",
+    "potencia_cargador_inconsistente",
 ]
 
 COLUMNAS_CORRIDAS = [
@@ -306,6 +329,48 @@ def tramo_potencia(kw) -> str:
     if kw <= 150:
         return "(50-150]"
     return "150"
+
+
+def potencia_del_cargador(evse: dict) -> dict:
+    """Potencia real de un cargador (evse) y la parte que le toca a cada conector.
+
+    Devuelve {"declarada", "potencia", "inconsistente", "por_conector": {connector_id: kW}}.
+    Paso a paso (ver la nota del docstring):
+      - nominales: potencia que la SEC declara para cada conector.
+      - tope: lo maximo que pueden entregar los conectores juntos = su suma si el
+        cargador permite carga simultanea; si no, solo el conector mas potente.
+      - potencia del cargador = la menor entre lo que declara el cargador y el tope.
+        Si el cargador declara MENOS que su propio conector mas potente (dato
+        inconsistente), se usa al menos la potencia de ese conector.
+      - cada conector recibe una parte proporcional a su potencia nominal.
+    """
+    conectores = [c for c in (evse.get("connectors") or []) if c.get("connector_id") is not None]
+    nominales = []
+    for c in conectores:
+        try:
+            nominales.append(float(c.get("max_electric_power") or 0))
+        except (TypeError, ValueError):
+            nominales.append(0.0)
+    try:
+        declarada = float(evse.get("max_electric_power") or 0)
+    except (TypeError, ValueError):
+        declarada = 0.0
+    if not conectores:
+        return {"declarada": declarada, "potencia": 0.0, "inconsistente": False, "por_conector": {}}
+
+    suma = sum(nominales)
+    mas_potente = max(nominales)
+    # Si la SEC no informa el campo, se asume que si permite carga simultanea (igual que el visor).
+    simultanea = evse.get("permite_carga_simultanea") is not False
+    tope = suma if simultanea else mas_potente
+    inconsistente = declarada < mas_potente
+    potencia = min(mas_potente if inconsistente else declarada, tope)
+
+    por_conector = {}
+    for c, kw in zip(conectores, nominales):
+        por_conector[str(c.get("connector_id"))] = potencia * kw / suma if suma > 0 else 0.0
+    return {"declarada": declarada, "potencia": potencia, "inconsistente": inconsistente,
+            "por_conector": por_conector}
 
 
 def cargar_mapeo_operadores() -> dict:
@@ -600,6 +665,7 @@ def aplanar(datos: list, mapeo: dict, palabras_clave: dict | None = None) -> dic
             pse_rut = pses[0].get("RUT") if len(pses) == 1 else ""
 
             for evse in (loc.get("evses") or []):
+                pot = potencia_del_cargador(evse)   # potencia del cargador, repartida entre sus conectores
                 for con in (evse.get("connectors") or []):
                     cid = con.get("connector_id")
                     if cid is None:
@@ -640,6 +706,11 @@ def aplanar(datos: list, mapeo: dict, palabras_clave: dict | None = None) -> dic
                         "potencia_actual_kw": con.get("electric_power"),
                         "porcentaje_bateria": con.get("soc"),
                         "integrado": 1 if con.get("integrated") else 0,
+                        # --- nuevo: potencia por cargador (ver potencia_del_cargador) ---
+                        "potencia_cargador_declarada_kw": round(pot["declarada"], 2),
+                        "potencia_cargador_kw": round(pot["potencia"], 2),
+                        "potencia_efectiva_kw": round(pot["por_conector"].get(str(cid), 0.0), 3),
+                        "potencia_cargador_inconsistente": 1 if pot["inconsistente"] else 0,
                     }
         except (AttributeError, TypeError):
             continue
