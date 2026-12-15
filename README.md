@@ -20,7 +20,9 @@ aparte (ver «Datos en un repositorio privado»).
    - `data/cobertura_diaria.csv`: días con huecos del sondeo (paso aislado, lógica en `scripts/cobertura.py`).
    - `snapshots/AAAA-MM-DD/HHMM.json.gz`: la respuesta cruda, cuando hubo algún cambio o cada 5 minutos.
 3. **Resumen** (`scripts/resumir.py`, workflow `resumir.yml`, cada 30 min): arma `resumen_diario.csv` y
-   `resumen_parque.csv` y los guarda en la rama `resumen` del repositorio de datos.
+   `resumen_parque.csv` y los guarda en la rama `resumen` del repositorio de datos. Si existe
+   `config/eds_sitios.csv` en el repositorio de datos, agrega filas «EDS Copec Voltex» (subconjunto de Copec Voltex
+   en estaciones de servicio) en vistas aparte (`opc_eds`, `owner_eds`, `pse_eds`), para no duplicar totales.
 4. **Mantenimiento**:
    - `chequeo_salud.yml` (cada 30 min, `scripts/chequeo_salud.py`): revisa que el sondeo siga corriendo y actualiza
      `ESTADO.md`. Además evita que GitHub apague los workflows por 60 días sin actividad.
