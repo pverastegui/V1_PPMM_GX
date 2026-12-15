@@ -12,7 +12,7 @@ name: Respaldo mensual y compactacion del repo privado
 #    de la ventana de 30 dias del crudo. Como creas el Release con tu
 #    propia cuenta (el token es tuyo), GitHub deberia notificarte por
 #    correo -- pero esto depende de tu configuracion de notificaciones (ver
-#    LEEME.md): GitHub a veces no avisa por acciones que hiciste "tu
+#    README.md): GitHub a veces no avisa por acciones que hiciste "tu
 #    mismo". El archivo queda guardado en el Release de todas formas,
 #    llegue o no el correo.
 #

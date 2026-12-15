@@ -22,7 +22,7 @@ jobs:
       # Este repo (donde vive este workflow) es PUBLICO -- por eso corre
       # gratis sin limite en GitHub Actions, sin importar la frecuencia.
       # Estos pasos, que solo hacen algo si configuraste el secreto
-      # PRIVATE_REPO_TOKEN y la variable PRIVATE_REPO (ver LEEME.md),
+      # PRIVATE_REPO_TOKEN y la variable PRIVATE_REPO (ver README.md),
       # apuntan TODOS los datos (el crudo Y catalogo/eventos/corridas) a un
       # repositorio privado aparte -- asi este repo publico nunca guarda
       # ningun dato real, solo el codigo. Si no configuraste el repo

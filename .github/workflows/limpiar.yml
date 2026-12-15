@@ -37,7 +37,7 @@ jobs:
           fi
 
       # Estos dos pasos solo hacen algo si configuraste PRIVATE_REPO_TOKEN
-      # y PRIVATE_REPO (ver LEEME.md) -- limpian el crudo alla tambien, con
+      # y PRIVATE_REPO (ver README.md) -- limpian el crudo alla tambien, con
       # una retencion mas corta (30 dias) que el publico (60): en el repo
       # privado se guarda TODO lo que pasa el racionamiento, asi que
       # conviene una ventana mas chica para que no crezca de mas. Nunca se

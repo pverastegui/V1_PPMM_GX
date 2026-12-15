@@ -51,6 +51,22 @@ data/corridas.csv
     Una fila por ejecucion, con ok=1/0 y el error si hubo. Sirve para saber si el
     pipeline se cayo en algun momento sin tener que revisar logs de GitHub.
 
+data/tarifas_cambios.csv
+    Historial de PRECIOS (las tarifas que informa la SEC en cada conector).
+    Solo se AGREGAN filas: una por cada (conector, componente) la primera vez que
+    se ve su precio, y otra cada vez que ese precio cambia. Componentes: ENERGIA,
+    CARGO FIJO y TIEMPO. El precio actual de un conector es el precio_nuevo de su
+    ultima fila; el anterior es su precio_anterior. Sirve para mostrar "precio
+    actual y precio anterior" sin depender del crudo (que se borra a los ~30 dias).
+    Este paso esta AISLADO del resto: si falla, solo avisa y el sondeo sigue igual
+    (ver registrar_tarifas() y su llamada en main()).
+
+data/cobertura_diaria.csv
+    Dias (hora de Chile) en que el SONDEO tuvo huecos entre corridas exitosas, para que
+    el visor pueda excluir los dias con caidas sin bajar corridas.csv completo. Se pone al
+    dia en cada corrida (logica en scripts/cobertura.py), asi que esta al dia al minuto.
+    Tambien AISLADO: si falla, solo avisa y el sondeo sigue igual.
+
 mapeo_operadores.csv
     Tabla editable A MANO para agrupar razones sociales distintas del mismo
     operador (el equivalente a la hoja MapeoOperadores). Si un operador no esta
@@ -125,7 +141,7 @@ pruebas). Todos los datos de verdad viven en un repositorio PRIVADO
 aparte, que solo pueden ver quienes tu invites.
 
 Esto se logra con dos variables de entorno, que el workflow configura
-solo (ver .github/workflows/sondear.yml y LEEME.md para la guia paso a
+solo (ver .github/workflows/sondear.yml y README.md para la guia paso a
 paso de como crear y conectar ese repo privado):
 
   SONDEAR_DIR_SNAPSHOTS   donde vive el crudo (por defecto: snapshots/ de
@@ -161,6 +177,25 @@ que soporta, y los valores EN VIVO de este sondeo (voltaje, amperaje, potencia
 actual y % de bateria -- la senal mas directa de que hay un auto cargando
 ahi mismo). Y por cargador (evse): si permite_carga_simultanea (sus conectores
 se pueden usar al mismo tiempo o no).
+
+--- NOTA SOBRE LA POTENCIA POR CARGADOR ---
+La SEC informa la potencia de CADA conector, pero un cargador con dos conectores
+de 180 kW no entrega 360 kW: si los dos cargan a la vez se reparten la potencia
+del cargador (ej. 191 kW -> ~95 kW cada uno). Sumar conector por conector
+sobreestima la potencia instalada (en dic-2026, ~45% de mas). Por eso el
+catalogo trae, ademas de max_electric_power (potencia nominal del conector):
+  potencia_cargador_declarada_kw  lo que declara el cargador (evse) en la SEC
+  potencia_cargador_kw            la potencia del cargador que se usa (regla abajo)
+  potencia_efectiva_kw            la parte de esa potencia que le toca al conector
+  potencia_cargador_inconsistente 1 si el cargador declara menos que su propio
+                                  conector mas potente (probable error de registro)
+Regla (la misma del visor, ver potencia_del_cargador):
+  1) potencia del cargador = la menor entre la declarada y la suma de sus
+     conectores (si NO permite carga simultanea, solo su conector mas potente);
+     si declara menos que su conector mas potente, se toma al menos ese conector.
+  2) se reparte entre sus conectores en proporcion a la potencia nominal de cada uno.
+Sumar potencia_efectiva_kw de todos los conectores de un cargador da exactamente
+potencia_cargador_kw, asi que se puede sumar por operador, por AC/DC, etc.
 """
 
 from __future__ import annotations
@@ -234,11 +269,24 @@ COLUMNAS_CATALOGO = [
     "permite_carga_simultanea", "formato", "voltaje_maximo", "amperaje_maximo",
     "voltaje_actual", "amperaje_actual", "potencia_actual_kw", "porcentaje_bateria",
     "integrado",
+    # Nuevo: potencia por cargador (ver la nota del docstring). Van al FINAL para no
+    # correr de lugar ninguna columna que ya exista.
+    "potencia_cargador_declarada_kw", "potencia_cargador_kw", "potencia_efectiva_kw",
+    "potencia_cargador_inconsistente",
 ]
 
 COLUMNAS_CORRIDAS = [
     "timestamp", "ok", "http_status", "n_locations", "n_conectores",
     "n_eventos_nuevos", "archivo_crudo", "error_tipo", "error_mensaje",
+]
+
+COLUMNAS_TARIFAS = [
+    "timestamp_deteccion",   # UTC, cuando el sondeo vio este precio por primera vez
+    "connector_id",
+    "componente",            # ENERGIA | CARGO FIJO | TIEMPO (tal cual los informa la SEC)
+    "precio_anterior",       # vacio en la primera lectura
+    "precio_nuevo",          # vacio si el conector dejo de informar este componente
+    "tarifa_actualizada",    # el last_updated de la tarifa segun la propia API (auditoria)
 ]
 
 
@@ -262,6 +310,48 @@ def tramo_potencia(kw) -> str:
     if kw <= 150:
         return "(50-150]"
     return "150"
+
+
+def potencia_del_cargador(evse: dict) -> dict:
+    """Potencia real de un cargador (evse) y la parte que le toca a cada conector.
+
+    Devuelve {"declarada", "potencia", "inconsistente", "por_conector": {connector_id: kW}}.
+    Paso a paso (ver la nota del docstring):
+      - nominales: potencia que la SEC declara para cada conector.
+      - tope: lo maximo que pueden entregar los conectores juntos = su suma si el
+        cargador permite carga simultanea; si no, solo el conector mas potente.
+      - potencia del cargador = la menor entre lo que declara el cargador y el tope.
+        Si el cargador declara MENOS que su propio conector mas potente (dato
+        inconsistente), se usa al menos la potencia de ese conector.
+      - cada conector recibe una parte proporcional a su potencia nominal.
+    """
+    conectores = [c for c in (evse.get("connectors") or []) if c.get("connector_id") is not None]
+    nominales = []
+    for c in conectores:
+        try:
+            nominales.append(float(c.get("max_electric_power") or 0))
+        except (TypeError, ValueError):
+            nominales.append(0.0)
+    try:
+        declarada = float(evse.get("max_electric_power") or 0)
+    except (TypeError, ValueError):
+        declarada = 0.0
+    if not conectores:
+        return {"declarada": declarada, "potencia": 0.0, "inconsistente": False, "por_conector": {}}
+
+    suma = sum(nominales)
+    mas_potente = max(nominales)
+    # Si la SEC no informa el campo, se asume que si permite carga simultanea (igual que el visor).
+    simultanea = evse.get("permite_carga_simultanea") is not False
+    tope = suma if simultanea else mas_potente
+    inconsistente = declarada < mas_potente
+    potencia = min(mas_potente if inconsistente else declarada, tope)
+
+    por_conector = {}
+    for c, kw in zip(conectores, nominales):
+        por_conector[str(c.get("connector_id"))] = potencia * kw / suma if suma > 0 else 0.0
+    return {"declarada": declarada, "potencia": potencia, "inconsistente": inconsistente,
+            "por_conector": por_conector}
 
 
 def cargar_mapeo_operadores() -> dict:
@@ -342,6 +432,105 @@ def agregar_csv(ruta: Path, columnas: list[str], filas: list[dict]) -> None:
         if nuevo:
             w.writeheader()
         w.writerows(filas)
+
+
+# --------------------------------------------------------------- tarifas (precios)
+# Historial de precios, AISLADO del resto del sondeo: no lee ni escribe el catalogo,
+# los eventos ni el crudo. La llamada desde main() va dentro de su propio try/except.
+
+def archivo_tarifas() -> Path:
+    """data/tarifas_cambios.csv (sigue a DIR_DATA, igual que los eventos)."""
+    return DIR_DATA / "tarifas_cambios.csv"
+
+
+def _normalizar_precio(valor) -> str:
+    """Precio como texto comparable: 439, 439.0 y "439" dan todos "439". Devuelve ""
+    si no hay un numero valido (ese precio se ignora)."""
+    if valor is None or valor == "":
+        return ""
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return ""
+    if numero != numero or numero in (float("inf"), float("-inf")):
+        return ""
+    return str(int(numero)) if numero == int(numero) else repr(round(numero, 6))
+
+
+def extraer_tarifas(datos: list) -> tuple[dict, set]:
+    """De la respuesta cruda de la API saca:
+      - {(connector_id, componente): (precio, tarifa_actualizada)} con los precios que vienen, y
+      - el conjunto de connector_id que vinieron en la respuesta (traigan tarifa o no).
+    Hoy ningun conector trae mas de una tarifa; si llegara a haber varias se usa la primera."""
+    precios = {}
+    presentes = set()
+    for loc in datos:
+        try:
+            for evse in (loc.get("evses") or []):
+                for con in (evse.get("connectors") or []):
+                    cid = con.get("connector_id")
+                    if cid is None:
+                        continue
+                    presentes.add(str(cid))
+                    tarifas = con.get("tariffs") or []
+                    if not tarifas:
+                        continue
+                    tarifa = tarifas[0]
+                    for comp in ((tarifa.get("elements") or {}).get("price_components") or []):
+                        nombre = str(comp.get("tariff_dimension") or "").strip().upper()
+                        precio = _normalizar_precio(comp.get("price"))
+                        if nombre and precio != "":
+                            precios[(str(cid), nombre)] = (precio, tarifa.get("last_updated") or "")
+        except (AttributeError, TypeError):
+            continue   # una location malformada no tumba a las demas
+    return precios, presentes
+
+
+def ultimo_precio_conocido(ruta: Path) -> dict:
+    """{(connector_id, componente): precio_nuevo de su ultima fila} leido del historial."""
+    ultimo = {}
+    for f in leer_csv(ruta):
+        ultimo[(f.get("connector_id", ""), f.get("componente", ""))] = f.get("precio_nuevo", "") or ""
+    return ultimo
+
+
+def cambios_de_tarifas(ultimo: dict, datos: list, momento_iso: str) -> list[dict]:
+    """Compara la lectura nueva con el ultimo precio conocido y devuelve las filas a agregar
+    (una por precio nuevo, distinto o que dejo de informarse). Actualiza `ultimo` en el lugar,
+    para poder encadenar varias lecturas seguidas (lo usa tambien reconstruir_tarifas.py)."""
+    precios, presentes = extraer_tarifas(datos)
+    filas = []
+
+    def fila(cid, componente, anterior, nuevo, actualizada):
+        return {"timestamp_deteccion": momento_iso, "connector_id": cid, "componente": componente,
+                "precio_anterior": anterior, "precio_nuevo": nuevo, "tarifa_actualizada": actualizada}
+
+    for (cid, componente), (precio, actualizada) in sorted(precios.items()):
+        previo = ultimo.get((cid, componente))   # None = nunca visto
+        if previo is None:
+            filas.append(fila(cid, componente, "", precio, actualizada))
+        elif previo != precio:
+            filas.append(fila(cid, componente, previo, precio, actualizada))
+        else:
+            continue
+        ultimo[(cid, componente)] = precio
+
+    # Un conector que SI vino en la respuesta pero ya no informa un componente que tenia: se anota.
+    # Los que no vinieron en la respuesta no cuentan (una lectura incompleta no es un cambio de precio).
+    for (cid, componente), previo in sorted(ultimo.items()):
+        if previo != "" and cid in presentes and (cid, componente) not in precios:
+            filas.append(fila(cid, componente, previo, "", ""))
+            ultimo[(cid, componente)] = ""
+    return filas
+
+
+def registrar_tarifas(datos: list, momento_iso: str) -> int:
+    """Agrega a data/tarifas_cambios.csv los precios nuevos o cambiados de esta lectura.
+    Devuelve cuantas filas agrego."""
+    ruta = archivo_tarifas()
+    filas = cambios_de_tarifas(ultimo_precio_conocido(ruta), datos, momento_iso)
+    agregar_csv(ruta, COLUMNAS_TARIFAS, filas)
+    return len(filas)
 
 
 # ------------------------------------------------------------------ paso 1: API
@@ -455,6 +644,7 @@ def aplanar(datos: list, mapeo: dict, palabras_clave: dict | None = None) -> dic
             pse_rut = pses[0].get("RUT") if len(pses) == 1 else ""
 
             for evse in (loc.get("evses") or []):
+                pot = potencia_del_cargador(evse)   # potencia del cargador, repartida entre sus conectores
                 for con in (evse.get("connectors") or []):
                     cid = con.get("connector_id")
                     if cid is None:
@@ -495,6 +685,11 @@ def aplanar(datos: list, mapeo: dict, palabras_clave: dict | None = None) -> dic
                         "potencia_actual_kw": con.get("electric_power"),
                         "porcentaje_bateria": con.get("soc"),
                         "integrado": 1 if con.get("integrated") else 0,
+                        # --- nuevo: potencia por cargador (ver potencia_del_cargador) ---
+                        "potencia_cargador_declarada_kw": round(pot["declarada"], 2),
+                        "potencia_cargador_kw": round(pot["potencia"], 2),
+                        "potencia_efectiva_kw": round(pot["por_conector"].get(str(cid), 0.0), 3),
+                        "potencia_cargador_inconsistente": 1 if pot["inconsistente"] else 0,
                     }
         except (AttributeError, TypeError):
             continue
@@ -610,6 +805,17 @@ def main() -> int:
         escribir_csv(ARCHIVO_CATALOGO, COLUMNAS_CATALOGO, catalogo)
         agregar_csv(archivo_eventos_del_mes(momento), COLUMNAS_EVENTOS, eventos)
 
+        # Historial de precios. Va en su propio try/except A PROPOSITO: si algo falla aca (un precio
+        # raro, el archivo bloqueado...) solo se avisa. NUNCA debe cambiar el resultado del sondeo:
+        # ni el catalogo, ni los eventos, ni el crudo, ni corridas.csv, ni el codigo de salida.
+        try:
+            n_tarifas = registrar_tarifas(datos, momento_iso)
+            if n_tarifas:
+                print(f"Tarifas: {n_tarifas} precio(s) nuevo(s) o cambiado(s) registrado(s).")
+        except Exception as exc:
+            print(f"AVISO: no se pudieron registrar las tarifas ({type(exc).__name__}: {exc}); "
+                  f"el sondeo sigue igual.", file=sys.stderr)
+
         # El crudo NO se guarda en cada corrida, tenga o no tenga configurado
         # el repo privado (ver docstring, "SOBRE DONDE VIVE EL CRUDO" y
         # "SOBRE EL INTERVALO DE SONDEO"): solo cuando de verdad hubo un
@@ -637,6 +843,21 @@ def main() -> int:
             "n_eventos_nuevos": len(eventos),
             "archivo_crudo": registro_crudo,
         }])
+
+        # Cobertura del sondeo (data/cobertura_diaria.csv): que dias hubo huecos entre corridas, para que el visor
+        # pueda excluir los dias con caidas. Va DESPUES de registrar la corrida (la lee de corridas.csv) y en su propio
+        # try/except A PROPOSITO, igual que las tarifas: si falla solo se avisa, NUNCA cambia el resultado del sondeo
+        # (ni el catalogo, ni los eventos, ni el crudo, ni corridas.csv, ni el codigo de salida) y no registra una
+        # corrida fallida. Solo escribe su propio archivo; la proxima corrida lo reconstruye si quedo atrasado.
+        try:
+            import cobertura
+            modo = cobertura.actualizar_cobertura(DIR_DATA / "cobertura_diaria.csv", ARCHIVO_CORRIDAS)
+            if modo == "reconstruida":
+                print("Cobertura: cobertura_diaria.csv reconstruida desde corridas.csv.")
+        except Exception as exc:
+            print(f"AVISO: no se pudo actualizar la cobertura del sondeo ({type(exc).__name__}: {exc}); "
+                  f"el sondeo sigue igual.", file=sys.stderr)
+
         print(f"OK: {len(datos)} locations, {len(catalogo)} conectores, {len(eventos)} eventos nuevos")
         return 0
 

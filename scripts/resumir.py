@@ -6,6 +6,8 @@ decenas de MB):
 
   data/resumen_diario.csv   vista, fecha, empresa, tramo_potencia, power_type, transacciones
   data/resumen_parque.csv   vista, empresa, power_type, sitios, conectores, kw
+                            (kw = potencia por cargador repartida entre sus conectores,
+                             columna potencia_efectiva_kw del catalogo; ver sondear.py)
 
 La columna "vista" dice COMO se atribuyo el conector, y hay una fila por cada
 una de las tres formas (ver el docstring de sondear.py):
@@ -59,6 +61,14 @@ def num(v, default=0.0) -> float:
         return float(v)
     except (TypeError, ValueError):
         return default
+
+
+def kw_efectivo(fila: dict) -> float:
+    """Potencia del conector para SUMAR: su parte de la potencia del cargador
+    (potencia_efectiva_kw, ver sondear.potencia_del_cargador). Si el catalogo es
+    anterior a esa columna, cae a la potencia nominal del conector."""
+    v = fila.get("potencia_efectiva_kw")
+    return num(v) if v not in (None, "") else num(fila.get("max_electric_power"))
 
 
 def leer_csv(ruta: Path) -> list[dict]:
@@ -131,7 +141,7 @@ def resumen_parque() -> list[dict]:
                 d = por_grupo[(vista, empresa, power_type)]
                 d["sitios"].add(fila.get("location_id"))
                 d["conectores"] += 1
-                d["kw"] += num(fila.get("max_electric_power"))
+                d["kw"] += kw_efectivo(fila)   # potencia por cargador, no la suma nominal
 
     filas = [{"vista": v, "empresa": e, "power_type": tp, "sitios": len(d["sitios"]),
               "conectores": d["conectores"], "kw": round(d["kw"])}
