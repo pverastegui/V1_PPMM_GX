@@ -25,6 +25,17 @@ se contaria dos veces si el total fuera simplemente AC + DC.
 Una transaccion = un evento con estado_nuevo = OCUPADO (el mismo criterio de la
 planilla).
 
+--- FILAS "EDS Copec Voltex" (vistas opc_eds, owner_eds, pse_eds) ---
+Ademas de las tres vistas, cada archivo trae filas EXTRA con vista = "<vista>_eds"
+y empresa = "EDS Copec Voltex": es el SUBCONJUNTO de Copec Voltex (en esa vista)
+cuyos conectores estan en un sitio de la SEC asignado a una estacion de servicio
+(config/eds_sitios.csv del repo de datos, columna location_id). Son filas de
+detalle, NO una empresa mas: sumarlas a las de la vista duplicaria esas
+transacciones/conectores (ya estan dentro de Copec Voltex). Por eso viven en una
+vista aparte: quien filtra por vista == "opc" no las ve.
+Los eventos no traen location_id: se cruza connector_id -> location_id con el
+catalogo. Si config/eds_sitios.csv no existe, simplemente no hay filas EDS.
+
 --- POR QUE LA FECHA ES EN HORA DE CHILE Y NO UTC ---
 Los eventos se guardan en UTC. Pero cuando compares las sesiones diarias contra
 los datos internos de Voltex, esos van a estar en hora de Chile. Un dia UTC no es
@@ -54,6 +65,11 @@ DIR_EVENTOS = DIR_DATA / "eventos"
 ARCHIVO_CATALOGO = DIR_DATA / "catalogo.csv"
 SALIDA_DIARIO = DIR_DATA / "resumen_diario.csv"
 SALIDA_PARQUE = DIR_DATA / "resumen_parque.csv"
+# Sitios de la SEC que son estaciones de servicio (EDS) Copec Voltex. Vive en config/ del
+# repo de datos, al lado de data/ (en el workflow: datos-privados/config/eds_sitios.csv).
+ARCHIVO_EDS = Path(os.environ.get("RESUMIR_ARCHIVO_EDS", str(DIR_DATA.parent / "config" / "eds_sitios.csv")))
+FOCO = "Copec Voltex"            # la marca de la que las EDS son un subconjunto
+EMPRESA_EDS = "EDS Copec Voltex"  # nombre de la fila extra en los resumenes
 
 
 def num(v, default=0.0) -> float:
@@ -95,8 +111,25 @@ def fecha_chile(ts: str) -> str | None:
 VISTAS = {"opc": "operador_agrupado", "owner": "owner_agrupado", "pse": "pse_agrupado"}
 
 
+def sitios_eds() -> set[str]:
+    """location_id de la SEC asignados a una EDS (filas con location_id vacio = EDS sin sitio SEC)."""
+    return {f["location_id"].strip() for f in leer_csv(ARCHIVO_EDS) if (f.get("location_id") or "").strip()}
+
+
+def ubicacion_por_conector() -> dict[str, str]:
+    """connector_id -> location_id, segun el catalogo (los eventos no traen location_id)."""
+    return {f.get("connector_id"): (f.get("location_id") or "").strip() for f in leer_csv(ARCHIVO_CATALOGO)}
+
+
+def es_foco(empresa: str) -> bool:
+    """Mismo criterio que el visor: el nombre contiene "Copec Voltex" (sin importar mayusculas)."""
+    return FOCO.upper() in str(empresa or "").upper()
+
+
 def resumen_diario() -> list[dict]:
     conteo = defaultdict(int)
+    eds = sitios_eds()
+    ubicacion = ubicacion_por_conector() if eds else {}
     if DIR_EVENTOS.exists():
         for ruta in sorted(DIR_EVENTOS.glob("*.csv")):
             for e in leer_csv(ruta):
@@ -111,6 +144,7 @@ def resumen_diario() -> list[dict]:
                     continue
                 tramo = e.get("tramo_potencia") or "desconocido"
                 tipo = e.get("power_type") or "desconocido"
+                en_eds = ubicacion.get(e.get("connector_id")) in eds
                 for vista, columna in VISTAS.items():
                     # Los eventos viejos (anteriores a las tres vistas) no traen
                     # owner ni pse: en ese caso se cae a la vista OPC.
@@ -119,6 +153,9 @@ def resumen_diario() -> list[dict]:
                     # fila en blanco ("") = total AC+DC, ademas de la fila del tipo
                     for power_type in ("", tipo):
                         conteo[(vista, fecha, empresa, tramo, power_type)] += 1
+                        # Fila EXTRA (subconjunto de Copec Voltex), en su propia vista "<vista>_eds".
+                        if en_eds and es_foco(empresa):
+                            conteo[(vista + "_eds", fecha, EMPRESA_EDS, tramo, power_type)] += 1
 
     filas = [{"vista": v, "fecha": f, "empresa": o, "tramo_potencia": t,
               "power_type": tp, "transacciones": n}
@@ -129,19 +166,27 @@ def resumen_diario() -> list[dict]:
 
 def resumen_parque() -> list[dict]:
     por_grupo = defaultdict(lambda: {"sitios": set(), "conectores": 0, "kw": 0.0})
+    eds = sitios_eds()
     for fila in leer_csv(ARCHIVO_CATALOGO):
         if str(fila.get("activo")) != "1":
             continue
         tipo = fila.get("power_type") or "desconocido"
+        en_eds = (fila.get("location_id") or "").strip() in eds
         for vista, columna in VISTAS.items():
             empresa = (fila.get(columna) or fila.get("operador_agrupado")
                        or fila.get("operator_name") or "Sin informar")
+            # Grupos a los que suma este conector: su empresa y, si es una EDS de Copec Voltex,
+            # tambien la fila EXTRA "EDS Copec Voltex" (vista "<vista>_eds", ver el docstring).
+            grupos = [(vista, empresa)]
+            if en_eds and es_foco(empresa):
+                grupos.append((vista + "_eds", EMPRESA_EDS))
             # fila en blanco ("") = total AC+DC, ademas de la fila del tipo
-            for power_type in ("", tipo):
-                d = por_grupo[(vista, empresa, power_type)]
-                d["sitios"].add(fila.get("location_id"))
-                d["conectores"] += 1
-                d["kw"] += kw_efectivo(fila)   # potencia por cargador, no la suma nominal
+            for v, emp in grupos:
+                for power_type in ("", tipo):
+                    d = por_grupo[(v, emp, power_type)]
+                    d["sitios"].add(fila.get("location_id"))
+                    d["conectores"] += 1
+                    d["kw"] += kw_efectivo(fila)   # potencia por cargador, no la suma nominal
 
     filas = [{"vista": v, "empresa": e, "power_type": tp, "sitios": len(d["sitios"]),
               "conectores": d["conectores"], "kw": round(d["kw"])}
@@ -181,6 +226,10 @@ def main() -> int:
         n = sum(r["conectores"] for r in parque if r["vista"] == v and r["power_type"] == "")
         emp = len([r for r in parque if r["vista"] == v and r["power_type"] == ""])
         print(f"  vista {v:6}: {emp:3} empresas, {n} conectores activos")
+    tx_eds = sum(r["transacciones"] for r in diario if r["vista"] == "opc_eds" and r["power_type"] == "")
+    con_eds = sum(r["conectores"] for r in parque if r["vista"] == "opc_eds" and r["power_type"] == "")
+    print(f"  {EMPRESA_EDS} (vista opc_eds, subconjunto de {FOCO}): {tx_eds} transacciones, "
+          f"{con_eds} conectores activos ({len(sitios_eds())} sitios SEC en {ARCHIVO_EDS.name})")
     return 0
 
 
