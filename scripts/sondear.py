@@ -191,30 +191,16 @@ ESPERA_ENTRE_REINTENTOS_S = 5  # se duplica: 5s, 10s
 HORAS_GRACIA_RETIRO = 24
 
 RAIZ = Path(__file__).resolve().parent.parent
-
-# Por defecto el crudo vive en snapshots/ de este mismo repo (comportamiento
-# de siempre). SONDEAR_DIR_SNAPSHOTS permite apuntarlo a otro lado -- ver
-# docstring, "SOBRE DONDE VIVE EL CRUDO", para el caso de uso real: el
-# workflow la apunta al checkout de un repositorio privado antes de correr
-# este script.
 _dir_snapshots_env = os.environ.get("SONDEAR_DIR_SNAPSHOTS")
 DIR_SNAPSHOTS = Path(_dir_snapshots_env) if _dir_snapshots_env else (RAIZ / "snapshots")
-
-# Igual que DIR_SNAPSHOTS, pero para data/ (catalogo, eventos, corridas).
-# Por defecto vive en data/ de este mismo repo; SONDEAR_DIR_DATA permite
-# apuntarlo al mismo repositorio privado que el crudo, para que NINGUN dato
-# real -- ni el crudo ni lo ya procesado -- quede en un repo publico.
 _dir_data_env = os.environ.get("SONDEAR_DIR_DATA")
 DIR_DATA = Path(_dir_data_env) if _dir_data_env else (RAIZ / "data")
 
 ARCHIVO_CATALOGO = DIR_DATA / "catalogo.csv"
-DIR_EVENTOS = DIR_DATA / "eventos"          # un CSV por mes: eventos/2026-09.csv
+DIR_EVENTOS = DIR_DATA / "eventos"        
 ARCHIVO_CORRIDAS = DIR_DATA / "corridas.csv"
 ARCHIVO_MAPEO = RAIZ / "mapeo_operadores.csv"
 ARCHIVO_PALABRAS_CLAVE = RAIZ / "palabras_clave_marca.csv"
-
-# Las 12 primeras columnas son las que usa la planilla (A-L). Lo que se agregue
-# despues de la L no rompe nada; lo que se agregue ANTES si.
 COLUMNAS_EVENTOS = [
     "timestamp_deteccion",   # A
     "connector_id",          # B
@@ -245,8 +231,6 @@ COLUMNAS_CATALOGO = [
     # Las tres formas de atribuir un conector a una empresa (ver docstring):
     "owner_name", "owner_rut", "owner_agrupado",
     "pse_name", "pse_rut", "pse_agrupado",
-    # Nuevo: carga simultanea (del cargador) y datos de potencia del conector,
-    # tanto los MAXIMOS que soporta como los valores EN VIVO de este sondeo.
     "permite_carga_simultanea", "formato", "voltaje_maximo", "amperaje_maximo",
     "voltaje_actual", "amperaje_actual", "potencia_actual_kw", "porcentaje_bateria",
     "integrado",
@@ -265,9 +249,6 @@ def ahora_iso() -> str:
 
 
 def tramo_potencia(kw) -> str:
-    """Misma clasificacion que la planilla. OJO: el tramo mas alto se escribe
-    '150' a secas, NUNCA '>150' — Sheets interpreta el '>' como una condicion
-    matematica y los conteos de ese tramo dan cero."""
     try:
         kw = float(kw)
     except (TypeError, ValueError):
@@ -286,8 +267,7 @@ def tramo_potencia(kw) -> str:
 def cargar_mapeo_operadores() -> dict:
     """Lee mapeo_operadores.csv -> {nombre_original: nombre_agrupado}.
     Si el archivo no existe, devuelve vacio (y cada operador queda con su
-    nombre) -- pero avisa fuerte, con la ruta absoluta: que este archivo
-    falle en silencio ya nos paso una vez y costo caro detectarlo."""
+    nombre"""
     ruta_absoluta = ARCHIVO_MAPEO.resolve()
     if not ARCHIVO_MAPEO.exists():
         print(f"*** ALERTA: no encontre {ruta_absoluta} -- sigo SIN agrupar "
@@ -314,8 +294,7 @@ def cargar_palabras_clave_marca() -> dict:
     ejemplo "Casablanca") -- una palabra clave asi podria marcar como "de
     esa empresa" un cargador que solo esta UBICADO ahi.
 
-    Si el archivo no existe, devuelve vacio (el rescate queda apagado y
-    todo cae al owner, como antes de este cambio) -- avisa fuerte."""
+    Si el archivo no existe, devuelve vacio."""
     ruta_absoluta = ARCHIVO_PALABRAS_CLAVE.resolve()
     if not ARCHIVO_PALABRAS_CLAVE.exists():
         print(f"*** ALERTA: no encontre {ruta_absoluta} -- sigo SIN rescatar "

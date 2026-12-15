@@ -5,33 +5,15 @@ CHEQUEO DE SALUD DEL SONDEO
 Corre aparte de sondear.py (workflow .github/workflows/chequeo_salud.yml,
 cada 30 minutos) y hace dos cosas a la vez:
 
-  1. DETECTAR FALLAS TEMPRANO: revisa data/corridas.csv (donde sea que
-     viva -- repo publico o privado, ver SONDEAR_DIR_DATA en sondear.py) y
-     confirma que el sondeo sigue corriendo de verdad y con exito. Si no --
-     por ejemplo porque el token del repo privado vencio, o la API de
-     cargadorespublicos.cl esta caida hace rato -- este script devuelve un
+  1. DETECTAR FALLAS TEMPRANO: revisa data/corridas.csv y
+     confirma que el sondeo sigue corriendo con exito. Si no este script devuelve un
      codigo de salida distinto de cero. El workflow usa eso para marcarse a
      si mismo como "fallido", y GitHub manda un correo automatico cuando un
-     workflow programado falla (si tienes las notificaciones de Actions
-     activadas en https://github.com/settings/notifications -- ver
-     LEEME.md). Sin este chequeo, una falla asi podria pasar semanas sin
-     que nadie se de cuenta.
+     workflow programado falla.
 
-  2. EVITAR QUE GITHUB APAGUE EL SONDEO SOLO: GitHub desactiva automatica y
-     silenciosamente los workflows programados ("schedule") de un repo
-     PUBLICO si el repo no tiene ninguna actividad de git (commits) en 60
-     dias. Con todos los datos ahora yendo al repo privado, el repo publico
-     -- que es donde vive el propio disparador de sondear.py -- podria
-     dejar de recibir commits del todo. Por eso este chequeo, corriendo en
+  2. EVITAR QUE GITHUB APAGUE EL SONDEO SOLO: Este chequeo, corriendo en
      el repo publico, siempre escribe ESTADO.md con la hora de la revision
-     y lo comitea: ese commit peridodico (cada 30 minutos) mantiene al repo
-     publico "vivo" para GitHub, indefinidamente, sin exponer ningun dato
-     real (ESTADO.md no tiene ninguna cifra de mercado, solo la hora de la
-     ultima revision y si esta todo bien).
-
-No revisa el crudo (snapshots/): ese se guarda solo a veces por diseno
-(ver "SOBRE EL INTERVALO DE SONDEO" en sondear.py), asi que su ausencia en
-una corrida puntual es normal y no significa una falla.
+     y lo comitea para que github no detecte esta rama con "inactiva" y no deshabilite el desarrollo.
 """
 from __future__ import annotations
 
@@ -46,22 +28,19 @@ sys.path.insert(0, str(RAIZ / "scripts"))
 from sondear import ARCHIVO_CORRIDAS, leer_csv  # noqa: E402
 
 # Cuanto puede pasar sin ninguna corrida nueva (exitosa o no) antes de decir
-# que el sondeo dejo de correr. El sondeo corre cada 1 minuto; se deja
-# harto margen (45 min) porque GitHub a veces atrasa los workflows
-# programados, sobre todo en cuentas gratuitas y en horas de mucha carga.
+# que el sondeo dejo de correr.
 UMBRAL_SIN_CORRER_MIN = int(os.environ.get("CHEQUEO_UMBRAL_SIN_CORRER_MIN", "45"))
 
 # Ventana en la que se espera ver AL MENOS una corrida exitosa. Tolera
 # fallas puntuales (la API de cargadorespublicos.cl a veces falla y
-# sondear.py reintenta solo) sin avisar por cada una -- solo avisa si
-# TODAS las corridas de esta ventana fallaron.
+# sondear.py reintenta solo)
 VENTANA_EXITO_MIN = int(os.environ.get("CHEQUEO_VENTANA_EXITO_MIN", "60"))
 
 ARCHIVO_ESTADO = RAIZ / "ESTADO.md"
 
 
 def evaluar_salud(filas: list[dict], ahora: datetime) -> tuple[bool, str]:
-    """Devuelve (sano, mensaje). No toca disco -- facil de probar."""
+    """Devuelve (sano, mensaje). No toca disco"""
     if not filas:
         return True, "Todavia no hay ninguna corrida registrada en corridas.csv."
 

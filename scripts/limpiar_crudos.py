@@ -1,28 +1,6 @@
 #!/usr/bin/env python3
 """
 Borra las carpetas de snapshots crudos mas viejas que DIAS_RETENCION.
-
-Los CSVs derivados (eventos, catalogo, corridas) NO se tocan nunca: esos son
-permanentes y son lo que realmente se analiza. El crudo es la red de seguridad
-para poder reprocesar si se descubre un bug, y con 60 dias alcanza de sobra.
-
-Lo corre GitHub Actions una vez al dia.
-
-Igual que en sondear.py, DIR_SNAPSHOTS se puede pisar con la variable de
-entorno SONDEAR_DIR_SNAPSHOTS -- limpiar.yml la usa para limpiar tambien
-el checkout del repo privado del crudo, si esta configurado (ver el
-docstring de sondear.py, "SOBRE DONDE VIVE EL CRUDO", y LEEME.md).
-
-Si el repo privado esta configurado, snapshots/ de ESTE repo publico
-deberia quedar practicamente vacio la mayoria de los dias -- sondear.py ya
-guarda el crudo directo alla. Este script sigue corriendo igual sobre este
-repo, por las dudas (por ejemplo si algo fallo antes de que el repo
-privado quedara configurado).
-
-DIAS_RETENCION tambien se puede pisar con la variable de entorno
-LIMPIAR_DIAS_RETENCION -- limpiar.yml usa esto para que el repo privado
-tenga una retencion mas corta (30 dias) que el publico (60), que es el
-valor por defecto si la variable no esta seteada.
 """
 from __future__ import annotations
 
