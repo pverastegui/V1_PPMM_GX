@@ -141,7 +141,7 @@ pruebas). Todos los datos de verdad viven en un repositorio PRIVADO
 aparte, que solo pueden ver quienes tu invites.
 
 Esto se logra con dos variables de entorno, que el workflow configura
-solo (ver .github/workflows/sondear.yml y LEEME.md para la guia paso a
+solo (ver .github/workflows/sondear.yml y README.md para la guia paso a
 paso de como crear y conectar ese repo privado):
 
   SONDEAR_DIR_SNAPSHOTS   donde vive el crudo (por defecto: snapshots/ de

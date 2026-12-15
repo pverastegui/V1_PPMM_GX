@@ -8,7 +8,7 @@
  * Por que existe esto: el `schedule` (cron) de GitHub Actions no es confiable
  * para disparos frecuentes — se salta o atrasa bajo carga. Los activadores
  * por tiempo de Apps Script si lo son. Asi que Apps Script hace de "alarma"
- * cada 5 minutos, y GitHub hace todo el trabajo pesado.
+ * cada minuto, y GitHub hace todo el trabajo pesado.
  *
  * --- COMO CONFIGURARLO (una sola vez) ---
  * 1. Crea un token en GitHub: Settings (de tu cuenta, no del repo) > Developer
@@ -24,7 +24,7 @@
  *      Function: dispararSondeo
  *      Event source: Time-driven
  *      Type: Minutes timer
- *      Every: 5 minutes
+ *      Every: 1 minute
  * 4. Corre dispararSondeo() una vez a mano desde el editor para autorizar los
  *    permisos (te va a pedir confirmar que puede hacer llamados a internet).
  */

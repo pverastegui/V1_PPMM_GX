@@ -11,7 +11,7 @@ Lo corre GitHub Actions una vez al dia.
 Igual que en sondear.py, DIR_SNAPSHOTS se puede pisar con la variable de
 entorno SONDEAR_DIR_SNAPSHOTS -- limpiar.yml la usa para limpiar tambien
 el checkout del repo privado del crudo, si esta configurado (ver el
-docstring de sondear.py, "SOBRE DONDE VIVE EL CRUDO", y LEEME.md).
+docstring de sondear.py, "SOBRE DONDE VIVE EL CRUDO", y README.md).
 
 Si el repo privado esta configurado, snapshots/ de ESTE repo publico
 deberia quedar practicamente vacio la mayoria de los dias -- sondear.py ya

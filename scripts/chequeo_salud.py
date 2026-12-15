@@ -14,7 +14,7 @@ cada 30 minutos) y hace dos cosas a la vez:
      si mismo como "fallido", y GitHub manda un correo automatico cuando un
      workflow programado falla (si tienes las notificaciones de Actions
      activadas en https://github.com/settings/notifications -- ver
-     LEEME.md). Sin este chequeo, una falla asi podria pasar semanas sin
+     README.md). Sin este chequeo, una falla asi podria pasar semanas sin
      que nadie se de cuenta.
 
   2. EVITAR QUE GITHUB APAGUE EL SONDEO SOLO: GitHub desactiva automatica y
