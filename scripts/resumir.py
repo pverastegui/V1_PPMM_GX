@@ -4,7 +4,7 @@ Produce dos CSVs chicos y ya agregados, pensados para que el visor los descargue
 rapido desde el navegador (en vez de bajar los eventos completos, que crecen a
 decenas de MB):
 
-  data/resumen_diario.csv   vista, fecha, empresa, tramo_potencia, power_type, transacciones
+  data/resumen_diario.csv   vista, fecha, empresa, tramo_potencia, power_type, transacciones, energia_kwh
   data/resumen_parque.csv   vista, empresa, power_type, sitios, conectores, kw
                             (kw = potencia por cargador repartida entre sus conectores,
                              columna potencia_efectiva_kw del catalogo; ver sondear.py)
@@ -24,6 +24,13 @@ se contaria dos veces si el total fuera simplemente AC + DC.
 
 Una transaccion = un evento con estado_nuevo = OCUPADO (el mismo criterio de la
 planilla).
+
+--- ENERGIA (columna energia_kwh) ---
+Es una estimacion: la SEC no informa los kWh. Cada sesion vale lo MENOR entre:
+  1) los kWh de una sesion completa, segun el tipo de conector y su potencia
+  2) lo maximo que el conector pudo entregar: potencia nominal x horas ocupado
+Es la MISMA regla del visor (kwhPorSesion en VISOR_PPMM_V1.html): si se cambia un
+valor aca, hay que cambiarlo tambien alla, o Resumen y Publica dejan de coincidir.
 
 --- FILAS "EDS Copec Voltex" (vistas opc_eds, owner_eds, pse_eds) ---
 Ademas de las tres vistas, cada archivo trae filas EXTRA con vista = "<vista>_eds"
@@ -87,6 +94,52 @@ def kw_efectivo(fila: dict) -> float:
     return num(v) if v not in (None, "") else num(fila.get("max_electric_power"))
 
 
+def kwh_sesion(tipo: str, kw: float, horas: float | None) -> float:
+    """kWh estimados de UNA sesion (ver "ENERGIA" arriba).
+
+    tipo  = tipo de conector ("CCS 2", "Tipo 2", ...)
+    kw    = potencia nominal del conector
+    horas = tiempo ocupado; None si todavia no se sabe cuando termino (no se aplica el tope)
+    """
+    # 1) kWh de una sesion completa
+    if tipo.startswith("CCS"):
+        kwh = 29.7 if kw <= 80 else 30.1
+    elif tipo == "CHAdeMO":
+        kwh = 10.8
+    elif tipo in ("Tipo 2", "Tipo 1", "GB/T AC"):
+        kwh = 12.7
+    else:
+        # GB/T DC y conectores sin tipo informado: supuesto de siempre, sin tope
+        return 10.0 if kw <= 22 else 26.0
+
+    # 2) tope: no pudo entregar mas que su potencia nominal por el tiempo ocupado
+    if horas is None or kw <= 0:
+        return kwh
+    return min(kwh, kw * horas)
+
+
+def anotar_horas(eventos: list[dict]) -> None:
+    """Agrega a cada evento "horas": lo que duro ese estado, es decir, el tiempo hasta el
+    siguiente evento del mismo conector. Queda en None si no hay un evento posterior en
+    el archivo del mes. Se recorre de atras hacia adelante porque los eventos vienen en
+    orden de fecha: asi el "siguiente" de cada conector ya se vio."""
+    siguiente = {}   # connector_id -> hora del evento que viene despues
+    for e in reversed(eventos):
+        conector = e.get("connector_id")
+        try:
+            hora = datetime.fromisoformat(e.get("timestamp_deteccion"))
+        except (ValueError, TypeError):
+            e["horas"] = None
+            continue
+        if hora.tzinfo is None:          # unos pocos eventos antiguos vienen sin zona: son UTC
+            hora = hora.replace(tzinfo=timezone.utc)
+        if conector in siguiente:
+            e["horas"] = (siguiente[conector] - hora).total_seconds() / 3600
+        else:
+            e["horas"] = None
+        siguiente[conector] = hora
+
+
 def leer_csv(ruta: Path) -> list[dict]:
     if not ruta.exists():
         return []
@@ -127,12 +180,15 @@ def es_foco(empresa: str) -> bool:
 
 
 def resumen_diario() -> list[dict]:
-    conteo = defaultdict(int)
+    conteo = defaultdict(int)       # transacciones de cada grupo
+    energia = defaultdict(float)    # kWh estimados de cada grupo
     eds = sitios_eds()
     ubicacion = ubicacion_por_conector() if eds else {}
     if DIR_EVENTOS.exists():
         for ruta in sorted(DIR_EVENTOS.glob("*.csv")):
-            for e in leer_csv(ruta):
+            eventos = leer_csv(ruta)
+            anotar_horas(eventos)
+            for e in eventos:
                 if e.get("estado_nuevo") != "OCUPADO":
                     continue
                 # Las primeras lecturas NO son transacciones: es la primera vez
@@ -144,6 +200,7 @@ def resumen_diario() -> list[dict]:
                     continue
                 tramo = e.get("tramo_potencia") or "desconocido"
                 tipo = e.get("power_type") or "desconocido"
+                kwh = kwh_sesion((e.get("standard") or "").strip(), num(e.get("max_electric_power")), e["horas"])
                 en_eds = ubicacion.get(e.get("connector_id")) in eds
                 for vista, columna in VISTAS.items():
                     # Los eventos viejos (anteriores a las tres vistas) no traen
@@ -152,13 +209,18 @@ def resumen_diario() -> list[dict]:
                                or e.get("operator_name") or "Sin informar")
                     # fila en blanco ("") = total AC+DC, ademas de la fila del tipo
                     for power_type in ("", tipo):
-                        conteo[(vista, fecha, empresa, tramo, power_type)] += 1
+                        grupo = (vista, fecha, empresa, tramo, power_type)
+                        conteo[grupo] += 1
+                        energia[grupo] += kwh
                         # Fila EXTRA (subconjunto de Copec Voltex), en su propia vista "<vista>_eds".
                         if en_eds and es_foco(empresa):
-                            conteo[(vista + "_eds", fecha, EMPRESA_EDS, tramo, power_type)] += 1
+                            grupo_eds = (vista + "_eds", fecha, EMPRESA_EDS, tramo, power_type)
+                            conteo[grupo_eds] += 1
+                            energia[grupo_eds] += kwh
 
     filas = [{"vista": v, "fecha": f, "empresa": o, "tramo_potencia": t,
-              "power_type": tp, "transacciones": n}
+              "power_type": tp, "transacciones": n,
+              "energia_kwh": round(energia[(v, f, o, t, tp)], 1)}
              for (v, f, o, t, tp), n in conteo.items()]
     filas.sort(key=lambda r: (r["vista"], r["fecha"], -r["transacciones"]))
     return filas
@@ -213,7 +275,8 @@ def main() -> int:
     parque = resumen_parque()
 
     escribir(SALIDA_DIARIO,
-             ["vista", "fecha", "empresa", "tramo_potencia", "power_type", "transacciones"], diario)
+             ["vista", "fecha", "empresa", "tramo_potencia", "power_type", "transacciones",
+              "energia_kwh"], diario)
     escribir(SALIDA_PARQUE,
              ["vista", "empresa", "power_type", "sitios", "conectores", "kw"], parque)
 
